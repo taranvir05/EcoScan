@@ -1,277 +1,139 @@
-# 🚀 EcoScan – AI-Powered Waste Detection
+# EcoScan – Occlusion-Aware Multi-Object Waste Detection
 
-An end-to-end **Computer Vision and Multi-Object Detection** application that detects multiple waste materials in images using a custom-trained **YOLO11** model.
+EcoScan detects and classifies multiple waste items in a single image into five material classes: **cardboard, glass, metal, paper and plastic**. It focuses on a common real-world problem: when waste items overlap or lie inside one another, lightweight detectors often miss the partly hidden ones.
 
-EcoScan identifies waste objects, localizes them with bounding boxes, assigns material categories, and provides confidence scores through an interactive web application.
+The project has two parts:
 
----
+1. **Research:** a study of why a lightweight YOLO11n detector fails on crowded waste images, and a training-level modification, **OA-Aux** (Occlusion-Aware Auxiliary head), that gives a modest improvement on crowded scenes without increasing model size or inference time.
+2. **Application:** a web app (React + Node.js + Flask) that runs the trained model on uploaded images and shows the detected items, their classes and confidence scores, scan history and a PDF report.
 
-## 📌 Project Overview
-
-Waste images often contain multiple objects appearing at different locations, sizes, and overlaps.
-
-EcoScan approaches this as an **object detection problem** rather than simple image classification.
-
-The system can simultaneously detect multiple instances belonging to different material categories and visualize their locations within the image.
-
-Current detection classes:
-
-* Cardboard
-* Glass
-* Metal
-* Paper
-* Plastic
+> Major Project, Group G14 · Department of Computer Science & Engineering, Guru Nanak Dev Engineering College, Ludhiana
 
 ---
 
-## ✨ Key Features
+## The problem
 
-### 🔍 Multi-Object Detection
+| Test images | mAP50 (baseline YOLO11n) |
+|---|---|
+| Single item per image | 0.94 |
+| Crowded (2+ overlapping items) | 0.63 |
 
-Detects multiple waste objects within a single image using a custom-trained YOLO11 model.
+An object-level analysis of all 597 objects in the crowded test images showed that the largest group of errors (41.5%) came from a **partly hidden item being merged into the box of the item next to it**. Non-maximum suppression removed no correct detection, so the problem lies in what the network learns during training, not in post-processing.
 
-### 📦 Bounding Box Localization
+## The method: OA-Aux
 
-Each detected object is localized using a bounding box with its predicted material class.
+OA-Aux adds a second detection head that is used **only during training** and removed afterwards.
 
-### 🎯 Confidence Analysis
+- **Auxiliary head** on the neck outputs (P3, P4, P5), sharing the backbone and neck with the main head.
+- **Relaxed label assignment:** the auxiliary head uses the top 20 candidate points per object instead of 10, giving hidden objects more training samples.
+- **Occlusion weight:** each object's training target is weighted by how much it is covered by its neighbour:
+  `w = 0.5 + 0.5 × min(1, coverage / 0.5)`. Fully visible items get 0.5, items half or more hidden get 1.0.
+- **Loss:** `L = L_main + 0.25 × L_aux`.
+- **Removed after training:** the deployed model has the same 2,598,023 parameters and 6.4 GFLOPs as YOLO11n.
 
-Displays the confidence score associated with every detection.
+## Results
 
-### 📊 Detection Analytics
+All models: YOLO11n, 150 epochs, identical settings, NVIDIA Tesla T4.
 
-Provides:
+| Model | Crowded mAP50 | Crowded mAP50-95 | Test mAP50 | Val mAP50-95 |
+|---|---|---|---|---|
+| YOLO11n baseline | 0.630 | 0.471 | 0.693 | 0.448 |
+| + EMA attention | 0.625 | 0.451 | 0.684 | – |
+| + Centre-guided branch | 0.607 | 0.441 | 0.680 | – |
+| **+ OA-Aux (proposed)** | **0.643** | **0.477** | **0.703** | **0.457** |
 
-* Total objects detected
-* Material-wise object counts
-* Average confidence
-* Individual detection details
-* Per-object confidence scores
+Ablation (crowded mAP50 / val mAP50-95):
 
-### 🖼️ Visual Detection Results
+| # | Aux head | Top-k 20 | Occlusion weight | Crowded mAP50 | Val mAP50-95 |
+|---|---|---|---|---|---|
+| 1 | – | – | – | 0.630 | 0.448 |
+| 2 | ✓ | – | – | 0.616 | 0.444 |
+| 3 | ✓ | – | ✓ | 0.624 | 0.447 |
+| 4 | ✓ | ✓ | – | 0.642 | 0.433 |
+| 5 | ✓ | ✓ | ✓ | **0.643** | **0.457** |
 
-Displays the original image and YOLO-annotated output, allowing users to visually inspect model predictions.
+The gains are modest and come from single training runs; the baseline varied by about ±0.007 crowded mAP50 across three runs.
 
-### 📄 Technical PDF Reports
+## Dataset
 
-Generates a structured detection report containing scan information, detection results, annotated imagery, confidence information, and technical model details.
+- 2,325 images, 8,140 labelled objects, 5 classes
+- About 600 images collected by the team; the rest from public waste datasets (including MultiTrash, Ocean Dirt and Waste Material Detection), relabelled to the same class rules
+- Annotated in Roboflow (mostly polygons, converted to boxes for training)
+- Split: 1,676 train / 410 validation / 239 test; test split further into 120 single-item and 119 crowded images
+- Stored at 512 × 512, trained at 640 × 640
 
-### 🗂️ Scan History
+## Web application
 
-Stores previous detection results so users can review their scans.
+- Upload an image and run detection
+- Annotated image with a box and label for each item
+- Detections grouped by material, with per-object confidence
+- Scan history per user
+- PDF report of each scan
 
----
+**Architecture:** React frontend → Node.js / Express backend (auth, uploads, MongoDB history) → Flask AI server (loads the OA-Aux model and runs detection).
 
-# 🧠 Computer Vision Pipeline
+## Tech stack
 
-```text
-Input Image
-      │
-      ▼
-Image Preprocessing
-      │
-      ▼
-YOLO11 Object Detection
-      │
-      ▼
-Bounding Box Predictions
-      │
-      ▼
-Confidence Filtering
-      │
-      ▼
-Material Classification
-      │
-      ▼
-Detection Visualization
-      │
-      ▼
-Results & Storage
+| Part | Tools |
+|---|---|
+| Model | Python, PyTorch, Ultralytics 8.4.208 (YOLO11n), OpenCV |
+| Data | Roboflow |
+| Frontend | React, TypeScript, Vite, Tailwind CSS |
+| Backend | Node.js, Express.js, MongoDB |
+| Model server | Flask |
+| Training | Google Colab / Kaggle (Tesla T4) |
+
+## Project structure
+
 ```
-
----
-
-# 🏗 Project Architecture
-
-```text
-              React Frontend
-                    │
-                    ▼
-             Node.js Backend
-                    │
-                    ▼
-            Python AI Service
-                    │
-                    ▼
-              YOLO11 Model
-                    │
-                    ▼
-        Multi-Object Detections
-                    │
-          ┌─────────┴─────────┐
-          ▼                   ▼
-     Results UI           MongoDB
-          │
-          ▼
-      PDF Report
-```
-
----
-
-# 🤖 Model
-
-**Architecture:** YOLO11
-**Framework:** Ultralytics
-**Task:** Object Detection
-**Classes:** 5
-
-The model predicts:
-
-```text
-Material Class
-Confidence Score
-Bounding Box Coordinates
-```
-
-Unlike image classification, the model can produce multiple detections from the same image.
-
----
-
-# 📊 Model Evaluation
-
-The model is evaluated using standard object-detection metrics:
-
-* Precision
-* Recall
-* F1 Score
-* IoU
-* mAP@50
-* mAP@50:95
-* Confusion Matrix
-* Per-class performance
-Model evaluation and experimentation are part of the ongoing development of the computer vision pipeline.
-
----
-
-# 🗃️ Dataset
-
-A custom waste detection dataset was prepared and annotated for the five material classes.
-
-The dataset workflow includes:
-
-* Image collection
-* Data organization
-* Object-level bounding-box annotation
-* Train/validation/test splitting
-* Dataset auditing
-* Data augmentation
-* Model training
-* Validation and evaluation
-
-The model uses the YOLO annotation format for object-level detection.
-
----
-
-# 🛠 Tech Stack
-
-### Frontend
-
-* React
-* TypeScript
-* Vite
-* Tailwind CSS
-
-### Backend
-
-* Node.js
-* Express.js
-* MongoDB
-
-### Computer Vision
-
-* Python
-* YOLO11
-* Ultralytics
-* OpenCV
-* Flask
-
-### Reporting
-
-* PDF generation
-
----
-
-# 📂 Project Structure
-
-```text
 EcoScan/
-
-├── waste-ai-frontend/
-│   ├── src/
-│   └── ...
-│
-├── waste-ai-backend/
-│   ├── src/
-│   ├── server.js
-│   └── ...
-│
-├── ai-service/
-│   └── ...
-│
+├── waste-ai-frontend/      # React + TypeScript web app
+├── waste-ai-backend/       # Node.js/Express API and Flask AI server
+│   ├── ai_server.py        # Flask server that loads the OA-Aux model
+│   ├── best_inference.pt   # trained OA-Aux model (auxiliary head removed)
+│   └── requirements.txt
 ├── .gitignore
 └── README.md
 ```
 
----
-
-# 🚀 Installation
+## Running locally
 
 ```bash
 git clone https://github.com/taranvir05/EcoScan.git
-
 cd EcoScan
 ```
 
-### Frontend
-
+**Frontend**
 ```bash
 cd waste-ai-frontend
 npm install
 npm run dev
 ```
 
-### Backend
-
+**Backend (Node.js)**
 ```bash
 cd waste-ai-backend
 npm install
 npm run dev
 ```
+Create a `.env` file with your own MongoDB connection string and JWT secret. Do not commit it.
 
-### AI Service
+**AI server (Python)**
+```bash
+cd waste-ai-backend
+pip install -r requirements.txt
+python ai_server.py
+```
+On start-up the log should show `Model parameters: 2598023`.
 
-Set up the Python environment and install the required dependencies before starting the Flask AI service.
+> Note: the model file contains a training-only layer called `AuxTap`. `ai_server.py` registers a small placeholder class for it before loading, so no training code is needed to run the model.
 
-Environment variables such as database credentials should be configured locally and must not be committed to the repository.
+## Limitations and future work
 
+- Improvements are modest and based on single training runs; repeating OA-Aux training would give a mean and spread.
+- Paper and heavily hidden items remain the hardest cases.
+- Future work: more real-world cluttered images, using polygon masks to measure true visible area, online deployment of the full app, and integration with sorting hardware.
 
----
+## Author
 
-# 🔮 Future Enhancements
-
-* Dataset expansion and improved annotation quality
-* YOLO model comparison
-* Hyperparameter experiments
-* Detailed error analysis
-* Improved small-object detection
-* Real-time camera inference
-* Model optimization for faster inference
-* Additional waste categories
-
----
-
-# 📌 Project Status
-
-**Status:** Working Computer Vision Application
-
-EcoScan currently provides an end-to-end pipeline from **image upload → YOLO11 inference → multi-object detection → visualization → result storage → technical reporting**.
+Taranvir Kaur 

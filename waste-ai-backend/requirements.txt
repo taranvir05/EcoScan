@@ -1,5 +1,4 @@
 Flask
-gunicorn
-onnxruntime
+ultralytics==8.4.208
 numpy
 opencv-python-headless

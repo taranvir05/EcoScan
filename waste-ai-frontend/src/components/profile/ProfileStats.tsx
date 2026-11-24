@@ -117,8 +117,18 @@ export function ProfileStats({ stats, onRefresh }: ProfileStatsProps) {
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
                 <div className="absolute bottom-4 left-4">
-                  <p className="text-xs font-black uppercase tracking-widest text-white/70">Detected Type</p>
-                  <p className="text-lg font-black text-white capitalize">{stats.latestScan.detections[0]?.type}</p>
+                  <p className="text-xs font-black uppercase tracking-widest text-white/70">Detected Materials</p>
+                  <p className="text-lg font-black text-white">
+                    {stats.latestScan.detections?.length
+                      ? `${stats.latestScan.detections.length} ${stats.latestScan.detections.length === 1 ? 'item' : 'items'} · ${
+                          new Set(stats.latestScan.detections.map((d: any) => (d.type || 'Unknown').toLowerCase())).size
+                        } ${
+                          new Set(stats.latestScan.detections.map((d: any) => (d.type || 'Unknown').toLowerCase())).size === 1
+                            ? 'material'
+                            : 'materials'
+                        }`
+                      : 'No items detected'}
+                  </p>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-4">

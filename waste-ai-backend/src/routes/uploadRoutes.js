@@ -102,6 +102,13 @@ router.post("/", protect, upload.single("image"), async (req, res) => {
     const mappedDetections = normalizeDetections(detection);
     const annotatedImage = detection?.annotatedImage || detection?.annotated_image || "";
 
+    const inferenceMs =
+      typeof detection?.inference_ms === "number"
+        ? detection.inference_ms
+        : typeof detection?.inferenceMs === "number"
+          ? detection.inferenceMs
+          : null;
+
     // Save result to MongoDB
     const createdResult = await Result.create({
       user: req.user.id,
@@ -109,6 +116,7 @@ router.post("/", protect, upload.single("image"), async (req, res) => {
       annotatedImage,
       detections: mappedDetections,
       totalDetections: detection?.totalDetections ?? mappedDetections.length,
+      inferenceMs,
     });
 
     res.status(201).json({
@@ -118,6 +126,8 @@ router.post("/", protect, upload.single("image"), async (req, res) => {
       annotatedImage: createdResult.annotatedImage,
       annotated_image: createdResult.annotatedImage,
       totalDetections: createdResult.totalDetections,
+      inference_ms: createdResult.inferenceMs,
+      inferenceMs: createdResult.inferenceMs,
     });
   } catch (error) {
     console.log("UPLOAD ERROR:", error.message);

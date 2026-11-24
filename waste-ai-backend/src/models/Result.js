@@ -48,6 +48,10 @@ const resultSchema = new mongoose.Schema({
     required: true,
     min: 0,
   },
+  inferenceMs: {
+    type: Number,
+    default: null,
+  },
   createdAt: {
     type: Date,
     default: Date.now,

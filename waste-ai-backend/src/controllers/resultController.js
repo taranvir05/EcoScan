@@ -90,6 +90,8 @@ const uploadResult = async (req, res) => {
     }
 
     const annotatedImage = aiResponse?.data?.annotatedImage || aiResponse?.data?.annotated_image || "";
+    const rawInferenceMs = aiResponse?.data?.inference_ms ?? aiResponse?.data?.inferenceMs;
+    const inferenceMs = typeof rawInferenceMs === "number" ? rawInferenceMs : null;
 
     const createdResult = await Result.create({
       user: req.user.id,
@@ -97,6 +99,7 @@ const uploadResult = async (req, res) => {
       annotatedImage,
       detections: mappedDetections,
       totalDetections: aiResponse?.data?.totalDetections ?? mappedDetections.length,
+      inferenceMs,
     });
 
     console.log("MongoDB save success. Result ID:", createdResult._id);
@@ -105,7 +108,9 @@ const uploadResult = async (req, res) => {
     await Activity.create({
       user: req.user.id,
       type: "upload",
-      text: `Analyzed ${mappedDetections[0]?.type || "waste"} scan`
+      text: mappedDetections.length > 0
+        ? `Analyzed ${mappedDetections.length} waste ${mappedDetections.length === 1 ? "item" : "items"}`
+        : "Analyzed waste scan (no items detected)"
     });
 
     return res.status(201).json({
@@ -115,6 +120,8 @@ const uploadResult = async (req, res) => {
       annotatedImage: createdResult.annotatedImage,
       annotated_image: createdResult.annotatedImage,
       totalDetections: createdResult.totalDetections,
+      inference_ms: createdResult.inferenceMs,
+      inferenceMs: createdResult.inferenceMs,
     });
   } catch (error) {
     console.error("Upload Error:", error);
@@ -140,9 +147,12 @@ const getResultById = async (req, res) => {
     }
 
     const resultObject = result.toObject();
+    const inferenceMs = typeof resultObject.inferenceMs === "number" ? resultObject.inferenceMs : null;
 
     return res.json({
       ...resultObject,
+      inference_ms: inferenceMs,
+      inferenceMs,
       annotatedImage: resultObject.annotatedImage || resultObject.annotated_image || "",
       annotated_image: resultObject.annotatedImage || resultObject.annotated_image || "",
     });
@@ -205,7 +215,18 @@ const generateReport = async (req, res) => {
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
 
     console.log(`[PDF Report] Starting PDF generation for ${filename}`);
-    await generatePDF(result, user, res);
+    const rawMinConf = req.body?.minConfidence ?? req.query?.minConf;
+    const parsedMinConf = Number(rawMinConf);
+    const minConfidence =
+      Number.isFinite(parsedMinConf) && parsedMinConf >= 0 && parsedMinConf <= 1
+        ? parsedMinConf
+        : 0.25;
+    const annotatedImage =
+      typeof req.body?.annotatedImage === "string" && req.body.annotatedImage.trim()
+        ? req.body.annotatedImage
+        : null;
+
+    await generatePDF(result, user, res, { minConfidence, annotatedImage });
     console.log(`[PDF Report] Successfully generated PDF for result ID: ${id}`);
 
   } catch (error) {

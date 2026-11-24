@@ -3,6 +3,11 @@ import { jsPDF } from 'jspdf'
 import axios from 'axios'
 import { API_BASE_URL } from '@/lib/config'
 
+export type PdfReportOptions = {
+  minConfidence?: number
+  annotatedImage?: string | null
+}
+
 export const waitForImages = async (element: HTMLElement) => {
   const imgs = Array.from(element.querySelectorAll('img'))
   const promises = imgs.map(img => {
@@ -19,7 +24,8 @@ export const generatePDFReport = async (
   resultId: string,
   onStart?: () => void,
   onComplete?: () => void,
-  onError?: (err: any) => void
+  onError?: (err: any) => void,
+  options?: PdfReportOptions
 ) => {
   try {
     if (onStart) onStart()
@@ -29,19 +35,28 @@ export const generatePDFReport = async (
       throw new Error('Authentication required to generate report')
     }
 
-    console.log("Generating report for:", resultId)
     const endpointUrl = `${API_BASE_URL}/api/results/${resultId}/report`
-    console.log("Endpoint URL:", endpointUrl)
 
-    const response = await axios.get(endpointUrl, {
-      responseType: 'blob',
-      headers: {
-        Authorization: `Bearer ${token}`
-      }
-    })
-
-    console.log("Response status:", response.status)
-    console.log("PDF response received")
+    const response = options
+      ? await axios.post(
+          endpointUrl,
+          {
+            minConfidence: options.minConfidence,
+            annotatedImage: options.annotatedImage ?? null,
+          },
+          {
+            responseType: 'blob',
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          }
+        )
+      : await axios.get(endpointUrl, {
+          responseType: 'blob',
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        })
 
     // Extract filename from Content-Disposition if possible
     let filename = `EcoScan_Report_${new Date().toISOString().split('T')[0]}.pdf`
@@ -53,7 +68,7 @@ export const generatePDFReport = async (
       }
     }
 
-    const blob = new Blob([response.data], { type: "application/pdf" })
+    const blob = new Blob([response.data], { type: 'application/pdf' })
     const url = window.URL.createObjectURL(blob)
     
     const a = document.createElement('a')
@@ -70,9 +85,9 @@ export const generatePDFReport = async (
 
     if (onComplete) onComplete()
   } catch (err: any) {
-    console.error("PDF download failed:", err)
+    console.error('PDF download failed:', err)
     if (err.response) {
-      console.error("Backend error response body:", err.response.data)
+      console.error('Backend error response body:', err.response.data)
     }
     if (onError) onError(err)
   }

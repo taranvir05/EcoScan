@@ -8,7 +8,6 @@ const {
   generateReport,
 } = require("../controllers/resultController");
 
-
 const router = express.Router();
 
 const storage = multer.diskStorage({
@@ -55,5 +54,6 @@ router.get("/my", protect, getMyResults);
 
 router.get("/:id", protect, getResultById);
 router.get("/:id/report", protect, generateReport);
+router.post("/:id/report", protect, generateReport);
 
 module.exports = router;

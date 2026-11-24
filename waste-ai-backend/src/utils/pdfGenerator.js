@@ -1,18 +1,20 @@
 /**
  * pdfGenerator.js
  *
- * Generates a Technical Computer Vision Waste Detection Report for EcoScan (YOLO11).
+ * Generates a Technical Computer Vision Waste Detection Report for EcoScan OA-Aux (YOLO11n).
  * Report structure:
  *   Page 1  — Report Overview (Metadata, Scan Overview)
  *   Page 2  — Detection Visualization (Original vs Annotated image, Detection Summary)
  *   Page 3  — Class-Wise Detection Analysis (Dynamic table & Distribution Chart)
- *   Page 4  — Model & Detection Details (YOLO11 Architecture & Pipeline)
+ *   Page 4  — Model & Detection Details (EcoScan OA-Aux (YOLO11n) Architecture & Pipeline)
  *   Page 5+ — Detection Details / Technical Appendix (Complete Bounding Box Table)
  */
 
 const PDFDocument = require('pdfkit');
 const fs = require('fs');
 const path = require('path');
+
+const MODEL_NAME = 'EcoScan OA-Aux (YOLO11n)';
 
 // ─── Colour & Typography Configuration ───────────────────────────────────────
 const C = {
@@ -34,11 +36,11 @@ const C = {
 };
 
 const CATEGORY_MAP = {
-  plastic:   { label: 'Plastic',       color: '#10b981', classId: 4 },
-  metal:     { label: 'Metal',         color: '#8b5cf6', classId: 2 },
-  paper:     { label: 'Paper',         color: '#3b82f6', classId: 3 },
-  glass:     { label: 'Glass',         color: '#f59e0b', classId: 1 },
-  cardboard: { label: 'Cardboard',     color: '#d97706', classId: 0 },
+  cardboard: { label: 'Cardboard',     color: '#D4A017', classId: 0 },
+  glass:     { label: 'Glass',         color: '#1E90FF', classId: 1 },
+  metal:     { label: 'Metal',         color: '#E0533B', classId: 2 },
+  paper:     { label: 'Paper',         color: '#8E44AD', classId: 3 },
+  plastic:   { label: 'Plastic',       color: '#1E7A34', classId: 4 },
   trash:     { label: 'General Trash', color: '#ef4444', classId: 5 },
 };
 
@@ -66,7 +68,7 @@ function stampHeaderFooter(doc, pageIndex, totalPages, scanId) {
 
   // Bottom footer line
   doc.strokeColor(C.border).lineWidth(0.5).moveTo(50, 788).lineTo(545, 788).stroke();
-  doc.fillColor(C.muted).font('Helvetica').fontSize(7).text('CONFIDENTIAL · ECOSCAN COMPUTER VISION REPORT (YOLO11)', 50, 800);
+  doc.fillColor(C.muted).font('Helvetica').fontSize(7).text(`CONFIDENTIAL · ECOSCAN COMPUTER VISION REPORT (${MODEL_NAME})`, 50, 800);
   doc.fillColor(C.muted).font('Helvetica').fontSize(7).text(`Page ${pageIndex + 1} of ${totalPages}`, 380, 800, { align: 'right', width: 165 });
 
   doc.restore();
@@ -86,11 +88,29 @@ function subHeading(doc, text, y, color) {
 }
 
 // ─── Main PDF Generator ───────────────────────────────────────────────────────
-const generatePDF = async (result, user, res) => {
-  const detections = result.detections || [];
-  const scanId     = buildScanId(result._id, result.createdAt);
+const generatePDF = async (result, user, res, options = {}) => {
+  const minConfidence =
+    typeof options.minConfidence === 'number' && Number.isFinite(options.minConfidence)
+      ? Math.min(1, Math.max(0, options.minConfidence))
+      : 0.25;
+  const minConfPct = Math.round(minConfidence * 10000) / 100;
 
-  // Pre-computed statistics
+  const rawDetections = result.detections || [];
+  const detections = rawDetections.filter((d) => (d.confidence || 0) >= minConfPct);
+  const scanId = buildScanId(result._id, result.createdAt);
+
+  const rawInferenceMs =
+    typeof result.inferenceMs === 'number'
+      ? result.inferenceMs
+      : typeof result.inference_ms === 'number'
+        ? result.inference_ms
+        : null;
+  const inferenceText =
+    rawInferenceMs !== null && Number.isFinite(rawInferenceMs)
+      ? `${Number(rawInferenceMs.toFixed(1))} ms`
+      : 'N/A';
+
+  // Pre-computed statistics from filtered detections
   const totalObjects = detections.length;
   const uniqueTypes  = Array.from(new Set(detections.map(d => d.label || d.type || 'Unknown')));
   const avgConf      = totalObjects ? Math.round(detections.reduce((a, d) => a + (d.confidence || 0), 0) / totalObjects) : 0;
@@ -116,6 +136,8 @@ const generatePDF = async (result, user, res) => {
     percentage: ((cs.count / (totalObjects || 1)) * 100).toFixed(1),
   })).sort((a, b) => b.count - a.count);
 
+  const annotatedImageSource = options.annotatedImage || result.annotatedImage;
+
   return new Promise((resolve, reject) => {
     try {
       const doc = new PDFDocument({ margin: 50, size: 'A4', bufferPages: true });
@@ -126,13 +148,10 @@ const generatePDF = async (result, user, res) => {
       // ══════════════════════════════════════════════════════════════════════
       // PAGE 1 — REPORT OVERVIEW
       // ══════════════════════════════════════════════════════════════════════
-      // Left vertical accent bar
       doc.rect(0, 0, 16, 842).fill(C.primary);
 
-      // Report type label
       doc.fillColor(C.primary).font('Helvetica-Bold').fontSize(10).text('COMPUTER VISION DETECTION REPORT', 64, 155, { characterSpacing: 1.5 });
 
-      // Main title
       doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(26)
          .text('EcoScan', 64, 175, { width: 460, lineGap: 4 });
       doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(26)
@@ -140,14 +159,11 @@ const generatePDF = async (result, user, res) => {
       doc.fillColor(C.primary).font('Helvetica-Bold').fontSize(26)
          .text('Detection Report', 64, 239, { width: 460, lineGap: 4 });
 
-      // Subtitle
       doc.fillColor(C.muted).font('Helvetica-Bold').fontSize(11)
          .text('AI-Powered Multi-Object Material Detection', 64, 275, { width: 456 });
 
-      // Divider line
       doc.strokeColor(C.border).lineWidth(1).moveTo(64, 296).lineTo(530, 296).stroke();
 
-      // Status badge
       doc.roundedRect(64, 312, 148, 22, 4).fill(C.primaryLight);
       doc.fillColor(C.primaryDark).font('Helvetica-Bold').fontSize(8.5).text('✓  DETECTION SCAN COMPLETE', 74, 319);
 
@@ -167,13 +183,12 @@ const generatePDF = async (result, user, res) => {
       drawMeta('Report ID:',               scanId);
       drawMeta('Scan Date & Time:',        new Date(result.createdAt || Date.now()).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }));
       drawMeta('Prepared For:',            user?.name || user?.email || 'EcoScan User');
-      drawMeta('Detection Model:',         'YOLOv11 (Custom-Trained Weights)');
+      drawMeta('Detection Model:',         MODEL_NAME);
       drawMeta('Model Version:',           'v1.0 (5 Material Classes)');
-      drawMeta('Total Objects Detected:',  String(totalObjects));
-      drawMeta('Unique Material Classes:', String(uniqueTypes.length));
-      drawMeta('Average Confidence:',      `${avgConf}%`);
-      drawMeta('Highest Confidence:',      `${maxConf}%`);
-      drawMeta('Inference Device:',        'CPU');
+      drawMeta('Objects Detected:',        String(totalObjects));
+      drawMeta('Material Classes:',        String(uniqueTypes.length));
+      drawMeta('Confidence Threshold:',    `>= ${Math.round(minConfidence * 100)}% (${minConfidence.toFixed(2)})`);
+      drawMeta('Inference Time:',          inferenceText);
 
       // Scan Overview Box
       const overviewY = metaY + 250;
@@ -181,13 +196,13 @@ const generatePDF = async (result, user, res) => {
       doc.rect(64, overviewY, 4, 85).fill(C.darkMid);
       doc.fillColor(C.darkMid).font('Helvetica-Bold').fontSize(9).text('SCAN OVERVIEW', 78, overviewY + 12);
       doc.fillColor(C.dark).font('Helvetica').fontSize(8.5).text(
-        'EcoScan analyzed the submitted image using a custom-trained YOLO11 object detection model. The model identified individual waste objects, assigned each object to one of five material classes, and estimated a confidence score for each detection.',
+        `EcoScan analyzed the submitted image using the ${MODEL_NAME} object detection model. The model identified individual waste objects, assigned each object to one of five material classes, and filtered results at confidence >= ${minConfidence.toFixed(2)} (${Math.round(minConfidence * 100)}%).`,
         78, overviewY + 28, { width: 438, lineGap: 3 }
       );
 
       // Prepared by footer note
       doc.fillColor(C.mutedLight).font('Helvetica').fontSize(8)
-         .text('Prepared by EcoScan Computer Vision Detection Pipeline · Ultralytics YOLO11', 64, 755, { width: 466, align: 'center' });
+         .text(`Prepared by EcoScan Computer Vision Detection Pipeline · ${MODEL_NAME}`, 64, 755, { width: 466, align: 'center' });
       doc.fillColor(C.mutedLight).font('Helvetica').fontSize(7.5)
          .text('CONFIDENTIAL · FOR AI & TECHNICAL EVALUATION PURPOSES ONLY', 64, 768, { width: 466, align: 'center' });
 
@@ -198,10 +213,9 @@ const generatePDF = async (result, user, res) => {
       let cy = 60;
       cy = sectionTitle(doc, '1.  Detection Visualization', cy);
 
-      // Side-by-side or stacked image views
       const imgW = 238, imgH = 175;
       doc.fillColor(C.muted).font('Helvetica-Bold').fontSize(8.5).text('ORIGINAL INPUT IMAGE', 50, cy, { characterSpacing: 0.5 });
-      doc.fillColor(C.muted).font('Helvetica-Bold').fontSize(8.5).text('YOLO ANNOTATED OUTPUT', 308, cy, { characterSpacing: 0.5 });
+      doc.fillColor(C.muted).font('Helvetica-Bold').fontSize(8.5).text('ECOSCAN ANNOTATED OUTPUT', 308, cy, { characterSpacing: 0.5 });
       cy += 14;
 
       doc.roundedRect(50,  cy, imgW, imgH, 5).stroke(C.border);
@@ -217,9 +231,9 @@ const generatePDF = async (result, user, res) => {
       }
 
       // Render annotated image
-      if (result.annotatedImage && result.annotatedImage.trim()) {
+      if (annotatedImageSource && annotatedImageSource.trim()) {
         try {
-          const buf = Buffer.from(result.annotatedImage.replace(/^data:image\/\w+;base64,/, ''), 'base64');
+          const buf = Buffer.from(annotatedImageSource.replace(/^data:image\/\w+;base64,/, ''), 'base64');
           doc.image(buf, 310, cy + 2, { fit: [imgW - 4, imgH - 4], align: 'center', valign: 'center' });
         } catch (_) {}
       } else if (result.image) {
@@ -234,27 +248,28 @@ const generatePDF = async (result, user, res) => {
 
       // Detection Summary Cards Block
       cy = subHeading(doc, 'DETECTION SUMMARY', cy, C.muted);
-      const confStats = [
-        { label: 'Total Objects',    value: String(totalObjects) },
-        { label: 'Unique Classes',   value: String(uniqueTypes.length) },
-        { label: 'Average Conf.',    value: `${avgConf}%` },
-        { label: 'Highest Conf.',    value: `${maxConf}%` },
+      const summaryCards = [
+        { label: 'Objects detected',  value: String(totalObjects),   fontSize: 18 },
+        { label: 'Material classes',  value: String(uniqueTypes.length), fontSize: 18 },
+        { label: 'Inference time',    value: inferenceText,          fontSize: 16 },
+        { label: 'Model',             value: MODEL_NAME,             fontSize: 9.5 },
       ];
-      const cW = 116, cH = 52, cGap = 7;
-      confStats.forEach((s, i) => {
+      const cW = 116, cH = 56, cGap = 7;
+      summaryCards.forEach((s, i) => {
         const cX = 50 + i * (cW + cGap);
         doc.roundedRect(cX, cy, cW, cH, 5).fill(C.surface).stroke(C.border);
-        doc.fillColor(C.muted).font('Helvetica-Bold').fontSize(7.5).text(s.label, cX + 6, cy + 10, { width: cW - 12, align: 'center', characterSpacing: 0.5 });
-        doc.fillColor(C.primary).font('Helvetica-Bold').fontSize(18).text(s.value, cX + 6, cy + 24, { width: cW - 12, align: 'center' });
+        doc.fillColor(C.muted).font('Helvetica-Bold').fontSize(7).text(s.label.toUpperCase(), cX + 6, cy + 9, { width: cW - 12, align: 'center', characterSpacing: 0.4 });
+        const valY = s.fontSize < 12 ? cy + 23 : cy + 25;
+        doc.fillColor(C.primary).font('Helvetica-Bold').fontSize(s.fontSize).text(s.value, cX + 6, valY, { width: cW - 12, align: 'center' });
       });
 
       cy += cH + 24;
 
       // Annotation notice
       doc.roundedRect(50, cy, 495, 45, 5).fill(C.primaryLight).stroke(C.primaryBorder);
-      doc.fillColor(C.primaryDark).font('Helvetica-Bold').fontSize(8.5).text('MULTI-OBJECT BOUNDING BOX PRESERVATION', 62, cy + 10);
+      doc.fillColor(C.primaryDark).font('Helvetica-Bold').fontSize(8.5).text('CONFIDENCE FILTER & CLASS BOUNDING BOXES', 62, cy + 10);
       doc.fillColor(C.dark).font('Helvetica').fontSize(8).text(
-        'The annotated output displays bounding box coordinates, material class labels, and confidence percentages for all detected instances. Multi-object detection is preserved in full without artificial object suppression.',
+        `This report reflects detections filtered at confidence >= ${minConfidence.toFixed(2)} (${Math.round(minConfidence * 100)}%). Each bounding box uses a fixed color per material class and displays the class label and confidence percentage.`,
         62, cy + 22, { width: 470, lineGap: 2 }
       );
 
@@ -270,7 +285,6 @@ const generatePDF = async (result, user, res) => {
       const tableCols = { mat: 120, count: 90, avg: 95, max: 95, pct: 95 };
       const tableHeaders = ['Material', 'Objects Detected', 'Average Confidence', 'Highest Confidence', 'Percentage'];
 
-      // Header row
       doc.rect(50, cy, 495, 22).fill(C.darkMid);
       let tX = 50;
       doc.fillColor(C.white).font('Helvetica-Bold').fontSize(8);
@@ -280,34 +294,37 @@ const generatePDF = async (result, user, res) => {
       });
       cy += 22;
 
-      // Table rows
-      classStatsList.forEach((cs, i) => {
-        doc.rect(50, cy, 495, 20).fill(i % 2 === 0 ? C.surface : C.white);
-        const cat = getCat(cs.label);
-        let rowX = 50;
+      if (classStatsList.length === 0) {
+        doc.rect(50, cy, 495, 24).fill(C.surface);
+        doc.fillColor(C.muted).font('Helvetica').fontSize(8.5).text(
+          `No detections passed the >= ${Math.round(minConfidence * 100)}% confidence filter.`,
+          58, cy + 7, { width: 480, align: 'center' }
+        );
+        cy += 24;
+      } else {
+        classStatsList.forEach((cs, i) => {
+          doc.rect(50, cy, 495, 20).fill(i % 2 === 0 ? C.surface : C.white);
+          const cat = getCat(cs.label);
+          let rowX = 50;
 
-        // Material with color dot
-        doc.circle(rowX + 12, cy + 10, 3.5).fill(cat.color);
-        doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(8.5).text(cs.label, rowX + 22, cy + 6, { width: tableCols.mat - 24 });
-        rowX += tableCols.mat;
+          doc.circle(rowX + 12, cy + 10, 3.5).fill(cat.color);
+          doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(8.5).text(cs.label, rowX + 22, cy + 6, { width: tableCols.mat - 24 });
+          rowX += tableCols.mat;
 
-        // Count
-        doc.fillColor(C.dark).font('Helvetica').fontSize(8.5).text(String(cs.count), rowX + 6, cy + 6, { width: tableCols.count - 8, align: 'center' });
-        rowX += tableCols.count;
+          doc.fillColor(C.dark).font('Helvetica').fontSize(8.5).text(String(cs.count), rowX + 6, cy + 6, { width: tableCols.count - 8, align: 'center' });
+          rowX += tableCols.count;
 
-        // Avg Conf
-        doc.fillColor(C.dark).font('Helvetica').fontSize(8.5).text(`${cs.avgConf}%`, rowX + 6, cy + 6, { width: tableCols.avg - 8, align: 'center' });
-        rowX += tableCols.avg;
+          doc.fillColor(C.dark).font('Helvetica').fontSize(8.5).text(`${cs.avgConf}%`, rowX + 6, cy + 6, { width: tableCols.avg - 8, align: 'center' });
+          rowX += tableCols.avg;
 
-        // Max Conf
-        doc.fillColor(C.dark).font('Helvetica').fontSize(8.5).text(`${cs.maxConf}%`, rowX + 6, cy + 6, { width: tableCols.max - 8, align: 'center' });
-        rowX += tableCols.max;
+          doc.fillColor(C.dark).font('Helvetica').fontSize(8.5).text(`${cs.maxConf}%`, rowX + 6, cy + 6, { width: tableCols.max - 8, align: 'center' });
+          rowX += tableCols.max;
 
-        // Percentage
-        doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(8.5).text(`${cs.percentage}%`, rowX + 6, cy + 6, { width: tableCols.pct - 8, align: 'center' });
+          doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(8.5).text(`${cs.percentage}%`, rowX + 6, cy + 6, { width: tableCols.pct - 8, align: 'center' });
 
-        cy += 20;
-      });
+          cy += 20;
+        });
+      }
 
       // Total summary row
       doc.rect(50, cy, 495, 22).fill(C.surfaceAlt);
@@ -316,33 +333,35 @@ const generatePDF = async (result, user, res) => {
       doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(8.5).text(String(totalObjects), 50 + tableCols.mat + 6, cy + 7, { width: tableCols.count - 8, align: 'center' });
       doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(8.5).text(`${avgConf}%`, 50 + tableCols.mat + tableCols.count + 6, cy + 7, { width: tableCols.avg - 8, align: 'center' });
       doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(8.5).text(`${maxConf}%`, 50 + tableCols.mat + tableCols.count + tableCols.avg + 6, cy + 7, { width: tableCols.max - 8, align: 'center' });
-      doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(8.5).text('100.0%', 50 + tableCols.mat + tableCols.count + tableCols.avg + tableCols.max + 6, cy + 7, { width: tableCols.pct - 8, align: 'center' });
+      doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(8.5).text(totalObjects > 0 ? '100.0%' : '0.0%', 50 + tableCols.mat + tableCols.count + tableCols.avg + tableCols.max + 6, cy + 7, { width: tableCols.pct - 8, align: 'center' });
 
       cy += 36;
 
       // Class Distribution Vector Bar Chart
-      cy = subHeading(doc, 'CLASS DISTRIBUTION VISUALIZATION', cy, C.muted);
+      cy = subHeading(doc, 'COUNT PER CLASS & DISTRIBUTION', cy, C.muted);
       doc.roundedRect(50, cy, 495, 95, 6).fill(C.surface).stroke(C.border);
 
-      // Stacked distribution bar
       const barX = 66, barY = cy + 20, barWidth = 463, barHeight = 22;
       let currentX = barX;
 
-      classStatsList.forEach((cs) => {
-        const segW = (parseFloat(cs.percentage) / 100) * barWidth;
-        if (segW > 0) {
-          const cat = getCat(cs.label);
-          doc.rect(currentX, barY, segW, barHeight).fill(cat.color);
-          currentX += segW;
-        }
-      });
+      if (totalObjects > 0) {
+        classStatsList.forEach((cs) => {
+          const segW = (parseFloat(cs.percentage) / 100) * barWidth;
+          if (segW > 0) {
+            const cat = getCat(cs.label);
+            doc.rect(currentX, barY, segW, barHeight).fill(cat.color);
+            currentX += segW;
+          }
+        });
+      } else {
+        doc.rect(barX, barY, barWidth, barHeight).fill(C.border);
+      }
 
-      // Chart Legend
       let legX = 66, legY = cy + 54;
       classStatsList.forEach((cs, i) => {
         const cat = getCat(cs.label);
         doc.circle(legX + 4, legY + 4, 3).fill(cat.color);
-        doc.fillColor(C.dark).font('Helvetica').fontSize(8).text(`${cs.label} (${cs.percentage}%)`, legX + 12, legY, { width: 130 });
+        doc.fillColor(C.dark).font('Helvetica').fontSize(8).text(`${cs.label}: ${cs.count} (${cs.percentage}%)`, legX + 12, legY, { width: 135 });
         legX += 145;
         if ((i + 1) % 3 === 0) {
           legX = 66;
@@ -357,15 +376,15 @@ const generatePDF = async (result, user, res) => {
       cy = 60;
       cy = sectionTitle(doc, '3.  Model & Detection Details', cy);
 
-      cy = subHeading(doc, 'YOLO11 SPECIFICATION & METADATA', cy, C.muted);
+      cy = subHeading(doc, `${MODEL_NAME.toUpperCase()} SPECIFICATION & METADATA`, cy, C.muted);
 
       const modelSpecs = [
-        ['Architecture',            'YOLO11 (Ultralytics)'],
+        ['Model',                   MODEL_NAME],
         ['Material Classes (5)',    'Cardboard, Glass, Metal, Paper, Plastic'],
-        ['Framework',               'Ultralytics YOLO (Python)'],
+        ['Framework',               'Ultralytics PyTorch (Python)'],
         ['Input Resolution',        'Standard Inference Scale (640 × 640)'],
-        ['Confidence Threshold',    '0.25 (25% minimum prediction confidence)'],
-        ['Inference Device',        'CPU'],
+        ['Confidence Filter',       `${minConfidence.toFixed(2)} (${Math.round(minConfidence * 100)}% report filter; backend cutoff 0.25)`],
+        ['Inference Time',          inferenceText],
         ['Detection Method',        'Multi-object bounding-box region proposal'],
       ];
 
@@ -380,7 +399,6 @@ const generatePDF = async (result, user, res) => {
 
       cy += 24;
 
-      // Detection Methodology Explanation Box
       cy = subHeading(doc, 'DETECTION METHODOLOGY EXPLANATION', cy, C.muted);
       doc.roundedRect(50, cy, 495, 75, 6).fill(C.surface).stroke(C.border);
       doc.rect(50, cy, 4, 75).fill(C.primary);
@@ -389,21 +407,20 @@ const generatePDF = async (result, user, res) => {
         64, cy + 16, { width: 466, lineGap: 3 }
       );
       doc.fillColor(C.muted).font('Helvetica-Oblique').fontSize(8).text(
-        'Bounding box coordinates are normalized relative to the original image dimensions [x1, y1, x2, y2].',
+        'Bounding box coordinates are computed relative to the original image dimensions [x1, y1, x2, y2].',
         64, cy + 50, { width: 466 }
       );
 
       cy += 95;
 
-      // Inference Pipeline Architecture Box
       cy = subHeading(doc, 'INFERENCE PIPELINE ARCHITECTURE', cy, C.muted);
       doc.roundedRect(50, cy, 495, 110, 6).fill(C.surfaceAlt).stroke(C.border);
 
       const steps = [
         { num: '01', title: 'Image Input', desc: 'Preprocesses input image into tensor format.' },
-        { num: '02', title: 'Feature Extraction', desc: 'Passes tensors through YOLO11 backbone and FPN.' },
+        { num: '02', title: 'Feature Extraction', desc: `Passes tensors through ${MODEL_NAME} backbone.` },
         { num: '03', title: 'Box & Class Regression', desc: 'Predicts bounding box coordinates and class probability.' },
-        { num: '04', title: 'NMS & Thresholding', desc: 'Applies Non-Maximum Suppression at conf >= 0.25.' },
+        { num: '04', title: 'NMS & Thresholding', desc: `Backend NMS >= 0.25; report filtered >= ${minConfidence.toFixed(2)}.` },
       ];
 
       const sW = 108, sH = 80, sGap = 8;
@@ -439,49 +456,50 @@ const generatePDF = async (result, user, res) => {
 
       const bbW = [28, 115, 75, 207, 70];
 
-      // Render ALL detections across pages without truncation
-      detections.forEach((d, i) => {
-        const rowH = 18;
+      if (detections.length === 0) {
+        doc.rect(50, cy, 495, 22).fill(C.surface);
+        doc.fillColor(C.muted).font('Helvetica').fontSize(8).text(
+          `No detections matched confidence >= ${Math.round(minConfidence * 100)}%.`,
+          55, cy + 6, { width: 485, align: 'center' }
+        );
+        cy += 22;
+      } else {
+        detections.forEach((d, i) => {
+          const rowH = 18;
 
-        // Page overflow check — add page if reaching bottom margin
-        if (cy + rowH > 740) {
-          doc.addPage();
-          cy = 60;
-          cy = renderTableHeaders(cy);
-        }
+          if (cy + rowH > 740) {
+            doc.addPage();
+            cy = 60;
+            cy = renderTableHeaders(cy);
+          }
 
-        doc.rect(50, cy, 495, rowH).fill(i % 2 === 0 ? C.surface : C.white);
-        const cat = getCat(d.label || d.type);
-        let bx2 = 50;
+          doc.rect(50, cy, 495, rowH).fill(i % 2 === 0 ? C.surface : C.white);
+          const cat = getCat(d.label || d.type);
+          let bx2 = 50;
 
-        // Index
-        doc.fillColor(C.muted).font('Helvetica').fontSize(7.5).text(String(i + 1), bx2 + 5, cy + 5, { width: bbW[0] - 6, align: 'left' });
-        bx2 += bbW[0];
+          doc.fillColor(C.muted).font('Helvetica').fontSize(7.5).text(String(i + 1), bx2 + 5, cy + 5, { width: bbW[0] - 6, align: 'left' });
+          bx2 += bbW[0];
 
-        // Material Class
-        doc.fillColor(cat.color).font('Helvetica-Bold').fontSize(7.5).text(d.label || d.type || 'Unknown', bx2 + 5, cy + 5, { width: bbW[1] - 6, align: 'center' });
-        bx2 += bbW[1];
+          doc.fillColor(cat.color).font('Helvetica-Bold').fontSize(7.5).text(d.label || d.type || 'Unknown', bx2 + 5, cy + 5, { width: bbW[1] - 6, align: 'center' });
+          bx2 += bbW[1];
 
-        // Confidence
-        doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(7.5).text(`${(d.confidence || 0).toFixed(1)}%`, bx2 + 5, cy + 5, { width: bbW[2] - 6, align: 'center' });
-        bx2 += bbW[2];
+          doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(7.5).text(`${Math.round(d.confidence || 0)}%`, bx2 + 5, cy + 5, { width: bbW[2] - 6, align: 'center' });
+          bx2 += bbW[2];
 
-        // Bounding Box
-        const bboxTxt = d.bbox
-          ? `[${Math.round(d.bbox.x1 ?? 0)}, ${Math.round(d.bbox.y1 ?? 0)}, ${Math.round(d.bbox.x2 ?? 0)}, ${Math.round(d.bbox.y2 ?? 0)}]`
-          : '—';
-        doc.fillColor(C.darkMid).font('Courier').fontSize(7).text(bboxTxt, bx2 + 5, cy + 5, { width: bbW[3] - 6, align: 'center' });
-        bx2 += bbW[3];
+          const bboxTxt = d.bbox
+            ? `[${Math.round(d.bbox.x1 ?? 0)}, ${Math.round(d.bbox.y1 ?? 0)}, ${Math.round(d.bbox.x2 ?? 0)}, ${Math.round(d.bbox.y2 ?? 0)}]`
+            : '—';
+          doc.fillColor(C.darkMid).font('Courier').fontSize(7).text(bboxTxt, bx2 + 5, cy + 5, { width: bbW[3] - 6, align: 'center' });
+          bx2 += bbW[3];
 
-        // Class ID
-        doc.fillColor(C.muted).font('Helvetica').fontSize(7.5).text(String(cat.classId), bx2 + 5, cy + 5, { width: bbW[4] - 6, align: 'center' });
+          doc.fillColor(C.muted).font('Helvetica').fontSize(7.5).text(String(cat.classId), bx2 + 5, cy + 5, { width: bbW[4] - 6, align: 'center' });
 
-        cy += rowH;
-      });
+          cy += rowH;
+        });
+      }
 
       cy += 20;
 
-      // Report Disclaimer
       if (cy + 75 > 740) {
         doc.addPage();
         cy = 60;
@@ -490,11 +508,10 @@ const generatePDF = async (result, user, res) => {
       doc.roundedRect(50, cy, 495, 75, 5).fill(C.surface).stroke(C.border);
       doc.fillColor(C.dark).font('Helvetica-Bold').fontSize(8.5).text('REPORT DISCLAIMER & VERIFICATION', 65, cy + 12);
       doc.fillColor(C.muted).font('Helvetica').fontSize(8).text(
-        'This technical report is automatically generated by the EcoScan Computer Vision Pipeline using a custom-trained YOLOv11 object detection model. All bounding boxes, material class assignments, and confidence scores are computed dynamically from actual inference outputs.',
+        `This technical report is automatically generated by the EcoScan Computer Vision Pipeline using ${MODEL_NAME}. All bounding boxes, material class assignments, inference timing (${inferenceText}), and confidence scores reflect the active filter threshold (>= ${minConfidence.toFixed(2)}).`,
         65, cy + 26, { width: 462, lineGap: 3 }
       );
 
-      // ── Apply headers & footers to all pages ───────────────────────────
       const range      = doc.bufferedPageRange();
       const totalPages = range.count;
       for (let i = 0; i < totalPages; i++) {

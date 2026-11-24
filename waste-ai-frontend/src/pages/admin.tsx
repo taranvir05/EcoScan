@@ -453,15 +453,24 @@ export default function AdminPage() {
                   <tr className="bg-white/5 text-[10px] font-black uppercase tracking-widest text-muted-foreground">
                     <th className="px-8 py-4">Scan</th>
                     <th className="px-8 py-4">User</th>
-                    <th className="px-8 py-4 text-center">Type</th>
-                    <th className="px-8 py-4 text-center">Confidence</th>
+                    <th className="px-8 py-4 text-center">Materials</th>
+                    <th className="px-8 py-4 text-center">Avg Confidence</th>
                     <th className="px-8 py-4 text-right">Date</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
                   {scans.map((scan) => {
                     const detections = Array.isArray(scan?.detections) ? scan.detections : []
-                    const firstDetection = detections[0] || null
+                    const countMap: Record<string, number> = {}
+                    detections.forEach((d: any) => {
+                      const raw = String(d?.label || d?.type || 'Unknown').trim()
+                      const formatted = raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase()
+                      countMap[formatted] = (countMap[formatted] || 0) + 1
+                    })
+                    const classCounts = Object.entries(countMap).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                    const avgConf = detections.length > 0
+                      ? detections.reduce((sum: number, d: any) => sum + Number(d?.confidence || 0), 0) / detections.length
+                      : 0
 
                     return (
                       <tr key={scan._id} className="hover:bg-white/5 transition-colors">
@@ -477,14 +486,24 @@ export default function AdminPage() {
                           <div className="text-sm font-bold">{scan.user?.email || 'Anonymous'}</div>
                         </td>
                         <td className="px-8 py-5 text-center">
-                          <Badge variant="outline" className="capitalize text-[10px]">{firstDetection?.type || 'Unknown'}</Badge>
+                          <div className="flex flex-wrap items-center justify-center gap-1">
+                            {classCounts.length === 0 ? (
+                              <Badge variant="outline" className="text-[10px]">No items detected</Badge>
+                            ) : (
+                              classCounts.map(([name, count]) => (
+                                <Badge key={name} variant="outline" className="capitalize text-[10px]">
+                                  {name} {count}
+                                </Badge>
+                              ))
+                            )}
+                          </div>
                         </td>
                         <td className="px-8 py-5 text-center">
                           <div className="flex flex-col items-center gap-1">
-                            <span className={`text-xs font-black ${Number(firstDetection?.confidence || 0) < 50 ? 'text-red-500' : 'text-emerald-500'}`}>
-                              {Math.round(Number(firstDetection?.confidence || 0))}%
+                            <span className={`text-xs font-black ${avgConf < 50 ? 'text-red-500' : 'text-emerald-500'}`}>
+                              {Math.round(avgConf)}%
                             </span>
-                            <Progress value={Number(firstDetection?.confidence || 0)} className="h-1 w-16 bg-white/5" />
+                            <Progress value={avgConf} className="h-1 w-16 bg-white/5" />
                           </div>
                         </td>
                         <td className="px-8 py-5 text-right font-mono text-[10px] text-muted-foreground">

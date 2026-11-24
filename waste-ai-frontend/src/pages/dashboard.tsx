@@ -449,11 +449,20 @@ export default function DashboardPage() {
             </thead>
             <tbody className="divide-y divide-white/5">
               {results.slice(0, 5).map((res) => {
-                const primaryType = res.detections?.[0]?.type || 'Unknown'
-                const primaryTypeFormatted = primaryType.charAt(0).toUpperCase() + primaryType.slice(1).toLowerCase()
-                const detCount = res.totalDetections || res.detections?.length || 0
-                const avgScanConf = res.detections?.length > 0 
-                  ? Math.round(res.detections.reduce((acc: number, d: any) => acc + (d.confidence || 0), 0) / res.detections.length)
+                const rawDetections = Array.isArray(res.detections) ? res.detections : []
+                const detCount = res.totalDetections || rawDetections.length || 0
+                const countMap: Record<string, number> = {}
+                rawDetections.forEach((d: any) => {
+                  const rawName = (d?.label || d?.type || 'Unknown').trim()
+                  const formatted = rawName.charAt(0).toUpperCase() + rawName.slice(1).toLowerCase()
+                  countMap[formatted] = (countMap[formatted] || 0) + 1
+                })
+                const materialsSummary = Object.entries(countMap)
+                  .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                  .map(([name, count]) => `${name} ${count}`)
+                  .join(', ') || 'No items detected'
+                const avgScanConf = rawDetections.length > 0 
+                  ? Math.round(rawDetections.reduce((acc: number, d: any) => acc + (d.confidence || 0), 0) / rawDetections.length)
                   : 0
 
                 return (
@@ -465,7 +474,7 @@ export default function DashboardPage() {
                     </td>
                     <td className="py-4">
                       <div className="flex flex-col">
-                        <span className="font-bold text-sm">{primaryTypeFormatted}</span>
+                        <span className="font-bold text-sm">{materialsSummary}</span>
                         <span className="text-[10px] font-mono text-muted-foreground">ID: {res._id.slice(-8)}</span>
                       </div>
                     </td>

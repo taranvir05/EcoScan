@@ -1,14 +1,31 @@
+import __main__
 import os
 import base64
 import logging
 import time
 
 import cv2
-import numpy as np
-import onnxruntime as ort
+import torch.nn as nn
 
 from flask import Flask, request, jsonify
+from ultralytics import YOLO
+from ultralytics.nn import tasks
 from werkzeug.utils import secure_filename
+
+
+class AuxTap(nn.Module):
+    """Placeholder for the training-only AuxTap layer (passes features through unchanged)."""
+
+    def __init__(self, c=0, level=0, nc=80):
+        super().__init__()
+
+    def forward(self, x):
+        return x
+
+
+# Make AuxTap findable wherever the saved model looks for it
+tasks.AuxTap = AuxTap
+__main__.AuxTap = AuxTap
 
 
 # ============================================================
@@ -36,13 +53,11 @@ app = Flask(__name__)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# ONNX model exported from the trained YOLO11 model
-MODEL_PATH = os.path.join(BASE_DIR, "best.onnx")
+# Trained YOLO PyTorch weights (inference-only export without AuxTap head)
+MODEL_PATH = os.path.join(BASE_DIR, "best_inference.pt")
 
 CONFIDENCE_THRESHOLD = 0.25
 IOU_THRESHOLD = 0.45
-
-# The ONNX model was exported with 640x640 input
 IMAGE_SIZE = 640
 
 # IMPORTANT:
@@ -55,6 +70,17 @@ CLASS_NAMES = [
     "Paper",
     "Plastic"
 ]
+
+# Fixed BGR colors matching frontend hex colors:
+# Cardboard #D4A017, Glass #1E90FF, Metal #E0533B, Paper #8E44AD, Plastic #1E7A34
+CLASS_COLORS_BGR = {
+    "Cardboard": (23, 160, 212),
+    "Glass": (255, 144, 30),
+    "Metal": (59, 83, 224),
+    "Paper": (173, 68, 142),
+    "Plastic": (52, 122, 30),
+}
+DEFAULT_COLOR_BGR = (68, 68, 239)
 
 
 # ============================================================
@@ -78,14 +104,11 @@ app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 # SERVER CONFIGURATION
 # ============================================================
 
-# Render requires the application to listen on 0.0.0.0
 FLASK_HOST = os.environ.get(
     "FLASK_HOST",
     "0.0.0.0"
 )
 
-# Render provides PORT.
-# Locally this falls back to 8000.
 FLASK_PORT = int(
     os.environ.get(
         "PORT",
@@ -98,7 +121,7 @@ FLASK_PORT = int(
 
 
 # ============================================================
-# LOAD ONNX MODEL
+# LOAD YOLO (.pt) MODEL
 # ============================================================
 
 def load_model():
@@ -106,68 +129,44 @@ def load_model():
     if not os.path.isfile(MODEL_PATH):
 
         raise FileNotFoundError(
-            f"ONNX model not found at '{MODEL_PATH}'. "
-            "Place best.onnx next to ai_server.py."
+            f"YOLO model not found at '{MODEL_PATH}'. "
+            "Place best_inference.pt next to ai_server.py."
         )
 
     if os.path.getsize(MODEL_PATH) < 1024:
 
         raise FileNotFoundError(
-            f"ONNX model at '{MODEL_PATH}' appears to be invalid."
+            f"YOLO model at '{MODEL_PATH}' appears to be invalid."
         )
 
     logger.info(
-        f"Loading ONNX model from: {MODEL_PATH}"
+        f"Loading YOLO model from: {MODEL_PATH}"
     )
 
     try:
 
-        session = ort.InferenceSession(
-            MODEL_PATH,
-            providers=[
-                "CPUExecutionProvider"
-            ]
+        loaded_model = YOLO(MODEL_PATH)
+
+        param_count = sum(p.numel() for p in loaded_model.model.parameters())
+
+        logger.info(
+            "YOLO model loaded successfully."
         )
 
         logger.info(
-            "ONNX model loaded successfully."
+            f"Model parameters: {param_count}"
         )
 
         logger.info(
-            f"Available providers: "
-            f"{session.get_providers()}"
+            f"Model classes: {loaded_model.names}"
         )
 
-        logger.info(
-            f"Input name: "
-            f"{session.get_inputs()[0].name}"
-        )
-
-        logger.info(
-            f"Input shape: "
-            f"{session.get_inputs()[0].shape}"
-        )
-
-        logger.info(
-            f"Output name: "
-            f"{session.get_outputs()[0].name}"
-        )
-
-        logger.info(
-            f"Output shape: "
-            f"{session.get_outputs()[0].shape}"
-        )
-
-        logger.info(
-            f"Classes: {CLASS_NAMES}"
-        )
-
-        return session
+        return loaded_model
 
     except Exception as exc:
 
         logger.critical(
-            f"FATAL: Failed to load ONNX model "
+            f"FATAL: Failed to load YOLO model "
             f"from '{MODEL_PATH}': {exc}"
         )
 
@@ -176,25 +175,16 @@ def load_model():
 
 try:
 
-    session = load_model()
+    model = load_model()
 
 except Exception:
 
     logger.critical(
-        "FATAL: Could not initialize the ONNX model.",
+        "FATAL: Could not initialize the YOLO model.",
         exc_info=True
     )
 
     raise
-
-
-# ============================================================
-# MODEL INPUT / OUTPUT NAMES
-# ============================================================
-
-INPUT_NAME = session.get_inputs()[0].name
-
-OUTPUT_NAME = session.get_outputs()[0].name
 
 
 # ============================================================
@@ -220,125 +210,7 @@ def _encode_image_base64(image_bgr):
 
 
 # ============================================================
-# LETTERBOX PREPROCESSING
-# ============================================================
-
-def _letterbox(
-    image,
-    new_shape=(IMAGE_SIZE, IMAGE_SIZE)
-):
-    """
-    Resize image while preserving aspect ratio.
-
-    This is the same general letterbox approach used by YOLO:
-    the image is resized and padded to the model's required
-    input dimensions.
-    """
-
-    original_height, original_width = image.shape[:2]
-
-    new_height, new_width = new_shape
-
-    scale = min(
-        new_width / original_width,
-        new_height / original_height
-    )
-
-    resized_width = int(
-        round(original_width * scale)
-    )
-
-    resized_height = int(
-        round(original_height * scale)
-    )
-
-    resized = cv2.resize(
-        image,
-        (
-            resized_width,
-            resized_height
-        ),
-        interpolation=cv2.INTER_LINEAR
-    )
-
-    pad_width = (
-        new_width -
-        resized_width
-    )
-
-    pad_height = (
-        new_height -
-        resized_height
-    )
-
-    left = pad_width // 2
-    right = pad_width - left
-
-    top = pad_height // 2
-    bottom = pad_height - top
-
-    padded = cv2.copyMakeBorder(
-        resized,
-        top,
-        bottom,
-        left,
-        right,
-        cv2.BORDER_CONSTANT,
-        value=(114, 114, 114)
-    )
-
-    return (
-        padded,
-        scale,
-        left,
-        top
-    )
-
-
-# ============================================================
-# IMAGE PREPROCESSING
-# ============================================================
-
-def _preprocess_image(image):
-
-    processed, scale, pad_x, pad_y = _letterbox(
-        image
-    )
-
-    # BGR -> RGB
-    processed = cv2.cvtColor(
-        processed,
-        cv2.COLOR_BGR2RGB
-    )
-
-    # uint8 -> float32
-    # Normalize from [0,255] to [0,1]
-    processed = processed.astype(
-        np.float32
-    ) / 255.0
-
-    # HWC -> CHW
-    processed = np.transpose(
-        processed,
-        (2, 0, 1)
-    )
-
-    # CHW -> BCHW
-    processed = np.expand_dims(
-        processed,
-        axis=0
-    )
-
-    return (
-        processed,
-        scale,
-        pad_x,
-        pad_y
-    )
-
-
-# ============================================================
-# YOLO ONNX INFERENCE
+# YOLO INFERENCE
 # ============================================================
 
 def _run_inference(image):
@@ -346,275 +218,57 @@ def _run_inference(image):
     inference_start = time.time()
 
     logger.info(
-        "Starting ONNX Runtime inference..."
+        "Starting YOLO inference..."
     )
 
     original_height, original_width = (
         image.shape[:2]
     )
 
-    # --------------------------------------------------------
-    # PREPROCESS
-    # --------------------------------------------------------
-
-    input_tensor, scale, pad_x, pad_y = (
-        _preprocess_image(image)
+    predict_start = time.perf_counter()
+    results = model.predict(
+        source=image,
+        conf=CONFIDENCE_THRESHOLD,
+        iou=IOU_THRESHOLD,
+        imgsz=IMAGE_SIZE,
+        verbose=False
     )
-
-    # --------------------------------------------------------
-    # ONNX INFERENCE
-    # --------------------------------------------------------
-
-    outputs = session.run(
-        [OUTPUT_NAME],
-        {
-            INPUT_NAME: input_tensor
-        }
-    )
-
-    predictions = outputs[0]
-
-    logger.info(
-        f"Raw ONNX output shape: "
-        f"{predictions.shape}"
-    )
-
-    # Model output:
-    #
-    # (1, 9, 8400)
-    #
-    # Convert to:
-    #
-    # (8400, 9)
-
-    predictions = predictions[0].transpose(
-        1,
-        0
-    )
-
-    boxes = []
-    scores = []
-    class_ids = []
-
-    # --------------------------------------------------------
-    # DECODE PREDICTIONS
-    # --------------------------------------------------------
-
-    for prediction in predictions:
-
-        x_center = float(
-            prediction[0]
-        )
-
-        y_center = float(
-            prediction[1]
-        )
-
-        width = float(
-            prediction[2]
-        )
-
-        height = float(
-            prediction[3]
-        )
-
-        class_scores = prediction[4:]
-
-        class_id = int(
-            np.argmax(
-                class_scores
-            )
-        )
-
-        confidence = float(
-            class_scores[class_id]
-        )
-
-        if confidence < CONFIDENCE_THRESHOLD:
-
-            continue
-
-        # ----------------------------------------------------
-        # XYWH -> XYXY
-        # ----------------------------------------------------
-
-        x1 = (
-            x_center -
-            width / 2
-        )
-
-        y1 = (
-            y_center -
-            height / 2
-        )
-
-        x2 = (
-            x_center +
-            width / 2
-        )
-
-        y2 = (
-            y_center +
-            height / 2
-        )
-
-        # ----------------------------------------------------
-        # REMOVE LETTERBOX PADDING
-        # ----------------------------------------------------
-
-        x1 = (
-            x1 -
-            pad_x
-        ) / scale
-
-        y1 = (
-            y1 -
-            pad_y
-        ) / scale
-
-        x2 = (
-            x2 -
-            pad_x
-        ) / scale
-
-        y2 = (
-            y2 -
-            pad_y
-        ) / scale
-
-        # ----------------------------------------------------
-        # CLAMP TO ORIGINAL IMAGE
-        # ----------------------------------------------------
-
-        x1 = max(
-            0,
-            min(
-                x1,
-                original_width
-            )
-        )
-
-        y1 = max(
-            0,
-            min(
-                y1,
-                original_height
-            )
-        )
-
-        x2 = max(
-            0,
-            min(
-                x2,
-                original_width
-            )
-        )
-
-        y2 = max(
-            0,
-            min(
-                y2,
-                original_height
-            )
-        )
-
-        # ----------------------------------------------------
-        # STORE BOX
-        # ----------------------------------------------------
-
-        boxes.append([
-            float(x1),
-            float(y1),
-            float(x2 - x1),
-            float(y2 - y1)
-        ])
-
-        scores.append(
-            confidence
-        )
-
-        class_ids.append(
-            class_id
-        )
-
-    # --------------------------------------------------------
-    # NO DETECTIONS
-    # --------------------------------------------------------
-
-    if not boxes:
-
-        logger.info(
-            "No detections above confidence threshold."
-        )
-
-        logger.info(
-            f"ONNX inference completed in "
-            f"{time.time() - inference_start:.2f} seconds."
-        )
-
-        return [], image.copy()
-
-    # ========================================================
-    # NON-MAXIMUM SUPPRESSION
-    # ========================================================
-
-    indices = cv2.dnn.NMSBoxes(
-        boxes,
-        scores,
-        CONFIDENCE_THRESHOLD,
-        IOU_THRESHOLD
+    inference_ms = round(
+        (time.perf_counter() - predict_start) * 1000.0,
+        1
     )
 
     detections = []
 
     annotated_image = image.copy()
 
-    if len(indices) > 0:
+    if results and results[0].boxes is not None:
 
-        indices = np.array(
-            indices
-        ).flatten()
+        boxes = results[0].boxes
 
-        for index in indices:
+        for box in boxes:
 
-            x, y, w, h = (
-                boxes[index]
-            )
+            x1, y1, x2, y2 = box.xyxy[0].tolist()
 
-            x1 = int(
-                round(x)
-            )
+            x1 = int(round(max(0, min(x1, original_width))))
+            y1 = int(round(max(0, min(y1, original_height))))
+            x2 = int(round(max(0, min(x2, original_width))))
+            y2 = int(round(max(0, min(y2, original_height))))
 
-            y1 = int(
-                round(y)
-            )
+            class_id = int(box.cls[0].item())
+            confidence = float(box.conf[0].item())
 
-            x2 = int(
-                round(x + w)
-            )
-
-            y2 = int(
-                round(y + h)
-            )
-
-            class_id = class_ids[index]
-
-            confidence = scores[index]
-
-            # Safety check
-            if class_id < 0 or class_id >= len(
-                CLASS_NAMES
-            ):
-                continue
-
-            label = CLASS_NAMES[
-                class_id
-            ]
+            if 0 <= class_id < len(CLASS_NAMES):
+                label = CLASS_NAMES[class_id]
+            else:
+                label = str(model.names.get(class_id, class_id))
 
             confidence_pct = round(
                 confidence * 100,
                 2
             )
+
+            color_bgr = CLASS_COLORS_BGR.get(label, DEFAULT_COLOR_BGR)
 
             # ------------------------------------------------
             # DETECTION OBJECT
@@ -636,50 +290,67 @@ def _run_inference(image):
             )
 
             # ------------------------------------------------
-            # DRAW BOUNDING BOX
+            # DRAW BOUNDING BOX (3px)
             # ------------------------------------------------
 
             cv2.rectangle(
                 annotated_image,
                 (x1, y1),
                 (x2, y2),
-                (0, 255, 0),
+                color_bgr,
+                3
+            )
+
+            # ------------------------------------------------
+            # DRAW FILLED LABEL TAG
+            # ------------------------------------------------
+
+            text = f"{label} {round(confidence_pct)}%"
+            (text_w, text_h), baseline = cv2.getTextSize(
+                text,
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
                 2
             )
+            tag_top = max(0, y1 - text_h - 10)
+            tag_bottom = tag_top + text_h + 8
+            tag_right = min(original_width, x1 + text_w + 10)
+            tag_left = max(0, tag_right - (text_w + 10))
 
-            # ------------------------------------------------
-            # DRAW LABEL
-            # ------------------------------------------------
-
-            text = (
-                f"{label} "
-                f"{confidence_pct:.1f}%"
-            )
-
-            text_y = max(
-                y1 - 10,
-                20
+            cv2.rectangle(
+                annotated_image,
+                (tag_left, tag_top),
+                (tag_right, tag_bottom),
+                color_bgr,
+                -1
             )
 
             cv2.putText(
                 annotated_image,
                 text,
-                (x1, text_y),
+                (tag_left + 5, tag_bottom - 5),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
-                (0, 255, 0),
+                0.55,
+                (255, 255, 255),
                 2,
                 cv2.LINE_AA
             )
 
+    if not detections:
+
+        logger.info(
+            "No detections above confidence threshold."
+        )
+
     logger.info(
-        f"ONNX inference completed in "
-        f"{time.time() - inference_start:.2f} seconds."
+        f"YOLO inference completed in {inference_ms} ms "
+        f"(total {time.time() - inference_start:.2f} s)."
     )
 
     return (
         detections,
-        annotated_image
+        annotated_image,
+        inference_ms
     )
 
 
@@ -697,11 +368,9 @@ def health():
         {
             "status": "ok",
 
-            "model": "yolov11",
+            "model": "EcoScan OA-Aux (YOLO11n)",
 
-            "runtime": "onnxruntime",
-
-            "provider": "CPUExecutionProvider",
+            "runtime": "ultralytics",
 
             "model_path": MODEL_PATH,
 
@@ -807,10 +476,10 @@ def detect():
         )
 
         # ----------------------------------------------------
-        # RUN ONNX INFERENCE
+        # RUN YOLO INFERENCE
         # ----------------------------------------------------
 
-        detections, annotated = (
+        detections, annotated, inference_ms = (
             _run_inference(image)
         )
 
@@ -876,6 +545,12 @@ def detect():
             "totalDetections":
                 len(detections),
 
+            "inference_ms":
+                inference_ms,
+
+            "model":
+                "EcoScan OA-Aux (YOLO11n)",
+
             "annotated_image":
                 annotated_image
         }
@@ -927,7 +602,7 @@ def detect():
 if __name__ == "__main__":
 
     logger.info(
-        f"Starting ONNX AI server "
+        f"Starting YOLO AI server "
         f"on {FLASK_HOST}:{FLASK_PORT}..."
     )
 

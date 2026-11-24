@@ -37,13 +37,24 @@ import { API_BASE_URL as BASE_URL, buildFileUrl as buildImageUrl } from '@/lib/c
 type HistoryResult = {
   _id: string
   image: string
-  detections: Array<{ type: string; confidence: number }>
+  detections: Array<{ type?: string; label?: string; confidence: number }>
   totalDetections: number
   createdAt: string
 }
 
+type ClassCount = {
+  name: string
+  count: number
+}
+
+const formatMaterialName = (raw?: string) => {
+  const cleaned = (raw || '').trim()
+  if (!cleaned) return 'Unknown'
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1).toLowerCase()
+}
 
 const getCategoryColor = (category: string) => {
+  const key = formatMaterialName(category)
   const colors: Record<string, string> = {
     Plastic: 'bg-chart-1/10 text-chart-1 border-chart-1/30',
     Glass: 'bg-chart-2/10 text-chart-2 border-chart-2/30',
@@ -51,7 +62,14 @@ const getCategoryColor = (category: string) => {
     Cardboard: 'bg-chart-4/10 text-chart-4 border-chart-4/30',
     Metal: 'bg-chart-5/10 text-chart-5 border-chart-5/30',
   }
-  return colors[category] || 'bg-muted text-muted-foreground'
+  return colors[key] || 'bg-muted text-muted-foreground'
+}
+
+const buildScanTitle = (itemCount: number, materialCount: number) => {
+  if (itemCount === 0) return 'No items detected'
+  const itemsLabel = itemCount === 1 ? '1 item' : `${itemCount} items`
+  const materialsLabel = materialCount === 1 ? '1 material' : `${materialCount} materials`
+  return `${itemsLabel} · ${materialsLabel}`
 }
 
 export default function HistoryPage() {
@@ -98,29 +116,40 @@ export default function HistoryPage() {
 
   const filteredUploads = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase()
-    const mapped = results.map((result) => ({
-      id: result._id,
-      image: result.image,
-      detections: result.totalDetections ?? result.detections?.length ?? 0,
-      categories: Array.from(
-        new Set((result.detections || []).map((detection) => detection.type))
-      ),
-      createdAt: result.createdAt,
-    }))
+    const mapped = results.map((result) => {
+      const rawDetections = Array.isArray(result.detections) ? result.detections : []
+      const detectionsCount = rawDetections.length > 0 ? rawDetections.length : (result.totalDetections ?? 0)
+      const countMap: Record<string, number> = {}
+      rawDetections.forEach((detection) => {
+        const name = formatMaterialName(detection.label || detection.type)
+        countMap[name] = (countMap[name] || 0) + 1
+      })
+      const classCounts: ClassCount[] = Object.entries(countMap)
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      const materialCount = classCounts.length
+
+      return {
+        id: result._id,
+        image: result.image,
+        detections: detectionsCount,
+        materialCount,
+        classCounts,
+        title: buildScanTitle(detectionsCount, materialCount),
+        createdAt: result.createdAt,
+      }
+    })
 
     const searched = normalizedQuery
       ? mapped.filter((upload) =>
-          upload.categories.join(' ').toLowerCase().includes(normalizedQuery)
+          upload.classCounts.some((c) => c.name.toLowerCase().includes(normalizedQuery)) ||
+          upload.title.toLowerCase().includes(normalizedQuery)
         )
       : mapped
 
     return searched.sort((a, b) => {
       if (sortBy === 'detections') return b.detections - a.detections
-      if (sortBy === 'name') {
-        const aName = a.categories[0] || 'unknown'
-        const bName = b.categories[0] || 'unknown'
-        return aName.localeCompare(bName)
-      }
+      if (sortBy === 'materials') return b.materialCount - a.materialCount || b.detections - a.detections
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     })
   }, [results, searchQuery, sortBy])
@@ -155,7 +184,7 @@ export default function HistoryPage() {
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
-              placeholder="Search uploads..."
+              placeholder="Search by material..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="pl-9 bg-background/50"
@@ -169,8 +198,8 @@ export default function HistoryPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="date">Date</SelectItem>
-                <SelectItem value="name">Name</SelectItem>
                 <SelectItem value="detections">Detections</SelectItem>
+                <SelectItem value="materials">Materials</SelectItem>
               </SelectContent>
             </Select>
             <div className="flex overflow-hidden rounded-xl border border-border/50 bg-background/50">
@@ -254,24 +283,26 @@ export default function HistoryPage() {
                     
                     {/* Content */}
                     <div className="p-4">
-                      <h3 className="font-medium truncate group-hover:text-primary transition-colors">
-                        {upload.categories[0] || 'Waste analysis'}
+                      <h3 className="font-semibold truncate group-hover:text-primary transition-colors">
+                        {upload.title}
                       </h3>
                       <div className="mt-1.5 flex items-center gap-1.5 text-sm text-muted-foreground">
                         <Calendar className="h-3.5 w-3.5" />
                         <span>{new Date(upload.createdAt).toLocaleDateString()}</span>
                       </div>
-                      <div className="mt-3 flex flex-wrap gap-1.5">
-                        {upload.categories.slice(0, 3).map((category) => (
-                          <Badge
-                            key={category}
-                            variant="outline"
-                            className={`text-xs ${getCategoryColor(category)}`}
-                          >
-                            {category}
-                          </Badge>
-                        ))}
-                      </div>
+                      {upload.classCounts.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {upload.classCounts.map((cls) => (
+                            <Badge
+                              key={cls.name}
+                              variant="outline"
+                              className={`text-xs ${getCategoryColor(cls.name)}`}
+                            >
+                              {cls.name} {cls.count}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </Link>
@@ -292,10 +323,10 @@ export default function HistoryPage() {
               <Table>
                 <TableHeader>
                   <TableRow className="border-border/50 hover:bg-transparent">
-                    <TableHead>Name</TableHead>
+                    <TableHead>Summary</TableHead>
                     <TableHead>Date</TableHead>
                     <TableHead>Detections</TableHead>
-                    <TableHead>Categories</TableHead>
+                    <TableHead>Materials</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -322,7 +353,7 @@ export default function HistoryPage() {
                             )}
                           </div>
                           <span className="group-hover:text-primary transition-colors">
-                            {upload.categories[0] || 'Waste analysis'}
+                            {upload.title}
                           </span>
                         </div>
                       </TableCell>
@@ -340,19 +371,18 @@ export default function HistoryPage() {
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-wrap gap-1">
-                          {upload.categories.slice(0, 2).map((category) => (
-                            <Badge
-                              key={category}
-                              variant="outline"
-                              className={`text-xs ${getCategoryColor(category)}`}
-                            >
-                              {category}
-                            </Badge>
-                          ))}
-                          {upload.categories.length > 2 && (
-                            <Badge variant="outline" className="text-xs">
-                              +{upload.categories.length - 2}
-                            </Badge>
+                          {upload.classCounts.length === 0 ? (
+                            <span className="text-xs text-muted-foreground">None</span>
+                          ) : (
+                            upload.classCounts.map((cls) => (
+                              <Badge
+                                key={cls.name}
+                                variant="outline"
+                                className={`text-xs ${getCategoryColor(cls.name)}`}
+                              >
+                                {cls.name} {cls.count}
+                              </Badge>
+                            ))
                           )}
                         </div>
                       </TableCell>
